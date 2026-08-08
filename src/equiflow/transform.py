@@ -113,15 +113,12 @@ def _write_partition(spark, df: pd.DataFrame, ds: str, exchange: str) -> Path:
         shutil.rmtree(out_dir)
 
     row_count = sdf.count()
-    if row_count > 0:
-        sdf.coalesce(1).write.mode("overwrite").parquet(str(out_dir))
-    else:
-        # a real exchange-holiday day: 0 rows. Still materialize an empty
-        # partition directory with the right schema so downstream hive
-        # partition discovery and read_parquet globs stay well-defined,
-        # rather than silently having no directory for that (ds, exchange).
-        out_dir.mkdir(parents=True, exist_ok=True)
-        sdf.coalesce(1).write.mode("overwrite").parquet(str(out_dir))
+    # Write unconditionally, including the row_count == 0 case (a real
+    # exchange-holiday day): this still materializes an empty-but-typed
+    # partition directory, so downstream hive partition discovery and
+    # read_parquet globs stay well-defined instead of silently having no
+    # directory at all for that (ds, exchange).
+    sdf.coalesce(1).write.mode("overwrite").parquet(str(out_dir))
 
     logger.info("transformed ds=%s exchange=%s rows=%d -> %s", ds, exchange, row_count, out_dir)
     return out_dir
