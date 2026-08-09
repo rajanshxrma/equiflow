@@ -5,8 +5,11 @@ USER root
 
 # openjdk-17-headless: PySpark needs a real JVM. -headless because this
 # container never renders anything -- no X11/GUI libs needed, smaller image.
+# procps: PySpark's own launch scripts (load-spark-env.sh) shell out to
+# `ps`; without it Spark still runs, but every task logs a spurious
+# "ps: command not found" warning.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends openjdk-17-jdk-headless \
+    && apt-get install -y --no-install-recommends openjdk-17-jdk-headless procps \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
