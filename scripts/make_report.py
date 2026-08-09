@@ -104,31 +104,52 @@ def measure_ge_failure_holiday_breakdown(dates: list[str], exchanges_with_data: 
     return breakdown
 
 
-def measure_backfill_vs_rerun_timing(dates: list[str]) -> dict:
+def measure_backfill_vs_rerun_timing(dates: list[str], exchanges_with_data: set) -> dict:
+    """Time a real run_pipeline() backfill across `dates`.
+
+    run_pipeline validate_raw fails closed by design (see pipeline.py's
+    docstring, and test_fail_closed.py) -- it deliberately raises on a
+    real market holiday's empty batch rather than writing a partition for
+    a day with no data. That's correct, intentional behavior, exercised
+    for real by measure_ge_failure_holiday_breakdown above. A *timing*
+    benchmark can't include those dates (there's nothing to time -- they
+    fail fast at validate, by design), so known-holiday dates are
+    excluded here rather than routed around in the pipeline itself.
+    """
+    from equiflow.holidays import is_known_holiday
     from equiflow.pipeline import run_pipeline
 
-    if not dates:
-        return {"note": "no dates available"}
+    holiday_dates = {
+        ds for ds in dates if any(is_known_holiday(exch, ds) for exch in exchanges_with_data)
+    }
+    timeable_dates = [ds for ds in dates if ds not in holiday_dates]
+
+    if not timeable_dates:
+        return {"note": "no non-holiday dates available"}
 
     t0 = time.time()
-    for ds in dates:
+    for ds in timeable_dates:
         run_pipeline(ds)
     full_backfill_s = time.time() - t0
 
-    rerun_ds = dates[len(dates) // 2]
+    rerun_ds = timeable_dates[len(timeable_dates) // 2]
     t0 = time.time()
     run_pipeline(rerun_ds)
     single_rerun_s = time.time() - t0
 
     return {
-        "dates_run": len(dates),
+        "dates_run": len(timeable_dates),
+        "dates_excluded_as_known_holidays": sorted(holiday_dates),
         "full_backfill_seconds": round(full_backfill_s, 3),
-        "avg_seconds_per_date": round(full_backfill_s / len(dates), 4),
+        "avg_seconds_per_date": round(full_backfill_s / len(timeable_dates), 4),
         "single_date_rerun_seconds": round(single_rerun_s, 3),
         "rerun_date": rerun_ds,
         "note": (
             "overwrite-by-partition means a single-date rerun costs about "
-            "avg_seconds_per_date, not a full reprocess of the backfilled range"
+            "avg_seconds_per_date, not a full reprocess of the backfilled range. "
+            "Known-holiday dates are excluded from this timing run because "
+            "run_pipeline correctly fails closed on them by design (see "
+            "ge_failure_holiday_breakdown above for that behavior measured directly)."
         ),
     }
 
@@ -274,7 +295,7 @@ def main(out_path: str | None = None):
     )
 
     print("measuring full-backfill vs single-date-rerun timing (running real pipeline)...")
-    report["backfill_timing"] = measure_backfill_vs_rerun_timing(dates)
+    report["backfill_timing"] = measure_backfill_vs_rerun_timing(dates, exchanges_with_data)
 
     month_prefix = dates[len(dates) // 2][:7] if dates else "2023-06"
     print(f"measuring duckdb-pruned vs pandas-full-scan query timing ({month_prefix})...")

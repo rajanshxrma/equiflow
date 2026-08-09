@@ -77,6 +77,13 @@ logger = logging.getLogger(__name__)
 
 REQUEST_TIMEOUT_S = 30
 
+# Hard wall-clock budget for one symbol's whole (possibly multi-window) live
+# fetch. See `_new_live_session`'s comment for the real decode-side hang this
+# is defense-in-depth against: per-request connect/read timeouts (passed to
+# every requests call below) already cover socket-level stalls; this covers
+# the multi-window loop as a whole, in case of an unforeseen slow window.
+MAX_SYMBOL_FETCH_SECONDS = 180.0
+
 
 class EquiflowExtractError(RuntimeError):
     """Raised when a symbol's cached/fetched data cannot be produced."""
@@ -98,25 +105,81 @@ _UA = (
 
 def _new_live_session() -> requests.Session:
     s = requests.Session()
-    s.headers.update({"User-Agent": _UA})
+    # Accept-Encoding: identity (no compression negotiation) is deliberate,
+    # not a default. Verified live during this build (2026-08-09): Stooq's
+    # historical-data page serves its post-PoW-verify response with
+    # `Content-Encoding: deflate`, but the body is actually raw RFC 1951
+    # DEFLATE (no zlib/RFC 1950 header) -- confirmed by capturing the raw
+    # wire bytes and decompressing them directly: zlib.decompressobj()
+    # (standard, zlib-wrapped) fails immediately with "incorrect header
+    # check"; zlib.decompressobj(-zlib.MAX_WBITS) (raw deflate) succeeds
+    # instantly and reproduces the exact page. urllib3's DeflateDecoder is
+    # supposed to fall back from zlib-wrapped to raw deflate on exactly
+    # this failure, but under real traffic against this endpoint that
+    # fallback did not resolve cleanly -- a live capture with
+    # faulthandler.dump_traceback_later() caught the process stuck for 45+
+    # seconds inside urllib3/response.py's DeflateDecoder.decompress(),
+    # not blocked on any socket read (the compressed bytes -- only ~101KB
+    # -- had already arrived off the wire in under half a second). That
+    # decode-side hang, with memory climbing while it churned, is what
+    # looked like an indefinite hang during manual testing. Requesting
+    # identity encoding sidesteps the ambiguous compressed format
+    # entirely: verified to return the identical page (byte-for-byte
+    # matching content) in well under a second, every time.
+    s.headers.update({"User-Agent": _UA, "Accept-Encoding": "identity"})
     return s
+
+
+_DEBUG_FETCH = bool(os.environ.get("EQUIFLOW_DEBUG_FETCH"))
+
+
+def _dbg(msg: str) -> None:
+    if _DEBUG_FETCH:
+        print(f"[dbg {time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
 
 def _solve_pow_challenge(session: requests.Session, url: str, timeout=(5, 15)) -> requests.Response:
     """Solve Stooq's client-side SHA-256 proof-of-work challenge, if the
     response is one, and return the (now-authenticated) page. A response
     that isn't a challenge page is returned unchanged."""
+    t0 = time.monotonic()
     r = session.get(url, timeout=timeout)
+    _dbg(
+        f"pow: initial GET {url} -> status={r.status_code} len={len(r.text)} in {time.monotonic()-t0:.2f}s"
+    )
     m = re.search(r'c="([^"]+)",d=(\d+)', r.text)
     if not m:
+        _dbg("pow: no challenge pattern found in response, returning as-is")
         return r
     challenge, difficulty = m.group(1), int(m.group(2))
+    _dbg(
+        f"pow: challenge={challenge!r} difficulty={difficulty} (prefix of {difficulty} zero hex chars)"
+    )
     nonce = 0
     prefix = "0" * difficulty
+    t_solve = time.monotonic()
     while not hashlib.sha256((challenge + str(nonce)).encode()).hexdigest().startswith(prefix):
         nonce += 1
-    session.post("https://stooq.com/__verify", data={"c": challenge, "n": nonce}, timeout=timeout)
-    return session.get(url, timeout=timeout)
+        if _DEBUG_FETCH and nonce % 500_000 == 0:
+            elapsed = time.monotonic() - t_solve
+            _dbg(
+                f"pow: still solving... nonce={nonce} elapsed={elapsed:.1f}s rate={nonce/elapsed:.0f}/s"
+            )
+    solve_elapsed = time.monotonic() - t_solve
+    _dbg(f"pow: SOLVED nonce={nonce} in {solve_elapsed:.2f}s")
+    t_verify = time.monotonic()
+    vr = session.post(
+        "https://stooq.com/__verify", data={"c": challenge, "n": nonce}, timeout=timeout
+    )
+    _dbg(
+        f"pow: POST /__verify -> status={vr.status_code} len={len(vr.text)} in {time.monotonic()-t_verify:.2f}s"
+    )
+    t_final = time.monotonic()
+    r2 = session.get(url, timeout=timeout)
+    _dbg(
+        f"pow: post-verify GET {url} -> status={r2.status_code} len={len(r2.text)} in {time.monotonic()-t_final:.2f}s"
+    )
+    return r2
 
 
 def _parse_stooq_table(html: str) -> pd.DataFrame:
@@ -136,8 +199,14 @@ def _fetch_symbol_html_window(
     last_exc: Exception | None = None
     for attempt in range(retries):
         try:
+            _dbg(f"window: attempt {attempt} GET {url}")
+            t0 = time.monotonic()
             r = session.get(url, timeout=(5, 15))
+            _dbg(
+                f"window: initial GET -> status={r.status_code} len={len(r.text)} in {time.monotonic()-t0:.2f}s"
+            )
             if "Historical values" not in r.text and 'c="' in r.text:
+                _dbg("window: looks like a fresh PoW challenge page, solving")
                 r = _solve_pow_challenge(session, url)
             if "Exceeded the daily site hits limit" in r.text:
                 raise EquiflowExtractError(
@@ -153,11 +222,17 @@ def _fetch_symbol_html_window(
                 raise EquiflowExtractError(
                     f"stooq page for {symbol!r} ({d1}..{d2}) did not contain a data table"
                 )
-            return _parse_stooq_table(r.text)
+            t_parse = time.monotonic()
+            parsed = _parse_stooq_table(r.text)
+            _dbg(f"window: parsed table -> {len(parsed)} rows in {time.monotonic()-t_parse:.2f}s")
+            return parsed
         except EquiflowExtractError:
             raise
         except Exception as e:  # noqa: BLE001
             last_exc = e
+            _dbg(
+                f"window: attempt {attempt} raised {e!r}, sleeping {2.0*(attempt+1)}s before retry"
+            )
             time.sleep(2.0 * (attempt + 1))
     raise EquiflowExtractError(f"failed to fetch {symbol!r} ({d1}..{d2}): {last_exc}")
 
@@ -187,8 +262,28 @@ def fetch_symbol_csv_live(
     frames = []
     cur = start
     step = dt.timedelta(days=55)
+    n_windows_expected = ((end - start).days // 55) + 1
+    _dbg(f"csv_live: {symbol} range {start}..{end} -> ~{n_windows_expected} window(s) expected")
+    win_i = 0
+    t_overall = time.monotonic()
     while cur <= end:
+        win_i += 1
+        # Defense-in-depth wall-clock budget across the whole multi-window
+        # pull. Per-request socket timeouts (see REQUEST_TIMEOUT_S usage)
+        # already bound connect/read stalls; this additionally bounds
+        # total elapsed time in case of an unforeseen slow/degenerate
+        # response in a future window, rather than trusting request-level
+        # timeouts alone to catch every possible failure mode.
+        elapsed = time.monotonic() - t_overall
+        if elapsed > MAX_SYMBOL_FETCH_SECONDS:
+            raise EquiflowExtractError(
+                f"fetching {symbol!r} ({d1}..{d2}) exceeded the "
+                f"{MAX_SYMBOL_FETCH_SECONDS:.0f}s wall-clock budget after "
+                f"{win_i - 1}/{n_windows_expected} window(s) -- aborting rather "
+                "than risk an indefinite hang."
+            )
         window_end = min(cur + step, end)
+        _dbg(f"csv_live: {symbol} window {win_i}/{n_windows_expected}: {cur}..{window_end}")
         df = _fetch_symbol_html_window(session, symbol, cur.isoformat(), window_end.isoformat())
         frames.append(df)
         cur = window_end + dt.timedelta(days=1)
@@ -204,6 +299,11 @@ def fetch_symbol_csv_live(
     combined["Date"] = pd.to_datetime(combined["Date"], format="%d %b %Y", errors="coerce")
     combined = combined.dropna(subset=["Date"]).drop_duplicates(subset=["Date"]).sort_values("Date")
     combined["Date"] = combined["Date"].dt.strftime("%Y-%m-%d")
+    # pd.read_html infers Volume as float64 (no dtype hint from the HTML
+    # table); Stooq's real convention -- and the two already-committed
+    # fixtures -- use plain whole-share integers, so cast back rather than
+    # writing a spurious trailing ".0" on every row.
+    combined["Volume"] = combined["Volume"].astype("int64")
     return combined.to_csv(index=False)
 
 

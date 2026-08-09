@@ -1,0 +1,82 @@
+{
+  "generated_at": "2026-08-09T16:23:43.193545+00:00",
+  "data_source": "live",
+  "data_range": {
+    "start": "2023-01-03",
+    "end": "2023-01-24"
+  },
+  "tickers_with_real_data": [
+    "aapl.us",
+    "msft.us",
+    "jpm.us",
+    "vod.uk",
+    "bp.uk",
+    "hsba.uk",
+    "sap.de",
+    "sie.de",
+    "bas.de"
+  ],
+  "exchanges_with_complete_coverage": [
+    "DE",
+    "UK",
+    "US"
+  ],
+  "weekday_dates_in_range": 16,
+  "ge_failure_holiday_breakdown": {
+    "DE": {
+      "total_weekday_dates": 16,
+      "ge_row_count_failures": 0,
+      "failure_rate": 0.0,
+      "failures_explained_by_known_holiday": 0,
+      "failures_unexplained": [],
+      "explained_rate": null,
+      "failure_dates": []
+    },
+    "US": {
+      "total_weekday_dates": 16,
+      "ge_row_count_failures": 1,
+      "failure_rate": 0.0625,
+      "failures_explained_by_known_holiday": 1,
+      "failures_unexplained": [],
+      "explained_rate": 1.0,
+      "failure_dates": [
+        "2023-01-16"
+      ]
+    },
+    "UK": {
+      "total_weekday_dates": 16,
+      "ge_row_count_failures": 0,
+      "failure_rate": 0.0,
+      "failures_explained_by_known_holiday": 0,
+      "failures_unexplained": [],
+      "explained_rate": null,
+      "failure_dates": []
+    }
+  },
+  "backfill_timing": {
+    "dates_run": 15,
+    "dates_excluded_as_known_holidays": [
+      "2023-01-16"
+    ],
+    "full_backfill_seconds": 42.716,
+    "avg_seconds_per_date": 2.8477,
+    "single_date_rerun_seconds": 2.082,
+    "rerun_date": "2023-01-12",
+    "note": "overwrite-by-partition means a single-date rerun costs about avg_seconds_per_date, not a full reprocess of the backfilled range. Known-holiday dates are excluded from this timing run because run_pipeline correctly fails closed on them by design (see ge_failure_holiday_breakdown above for that behavior measured directly)."
+  },
+  "query_benchmark": {
+    "month_queried": "2023-01",
+    "total_partition_files_on_disk": 45,
+    "duckdb_partition_pruned_seconds": 0.0144,
+    "pandas_full_scan_seconds": 0.029,
+    "speedup_x": 2.02,
+    "pruned_row_count": 135
+  },
+  "spark_peak_rss": {
+    "ds_measured": "2023-01-03",
+    "wall_seconds": 7.862,
+    "peak_rss_mb": 95.4,
+    "returncode": 0,
+    "measurement_method": "/usr/bin/time -l"
+  }
+}
