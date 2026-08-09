@@ -75,6 +75,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # docker-compose.yml bind-mounts ../data into the airflow containers at
+      # /opt/airflow/equiflow/data, and the Dockerfile's final USER directive
+      # (USER airflow) means every task -- including extract_de's
+      # out_path.parent.mkdir(parents=True, exist_ok=True) -- runs as uid
+      # 50000, gid 0 (root group), the official Airflow image's fixed
+      # identity. Bind mounts enforce the host filesystem's real permission
+      # bits, and actions/checkout leaves data/raw owned by the runner user
+      # with no write access for uid 50000 -- so mkdir on a not-yet-existing
+      # date= partition fails with PermissionError. (This doesn't reproduce
+      # on Docker Desktop for Mac: its bind-mount translation layer doesn't
+      # enforce host uid/gid checks the way a native Linux bind mount does,
+      # which is why this was invisible locally.) Pre-creating the
+      # directories and chowning them to the container's fixed identity
+      # before the stack starts matches the ownership the Dockerfile already
+      # uses for everything it COPYs in (--chown=airflow:root).
+      - name: match the airflow container's uid/gid on the bind-mounted data dir
+        run: |
+          mkdir -p data/raw data/warehouse
+          sudo chown -R 50000:0 data
       - uses: astral-sh/setup-uv@v3
         with:
           version: "0.11.26"

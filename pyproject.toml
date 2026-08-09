@@ -30,6 +30,22 @@ dev = [
 [project.scripts]
 equiflow = "equiflow.cli:cli"
 
+# great-expectations pulls in boto3/botocore transitively (for its optional
+# AWS store backends, unused here) with no upper bound on cryptography.
+# Left unconstrained, uv resolves a cryptography far newer than the one the
+# apache/airflow base image ships paired with its own pre-installed
+# pyOpenSSL (24.3.0, which pins cryptography<45,>=41.0.5). Our image's pip
+# install then upgrades cryptography in place without touching pyOpenSSL,
+# breaking pyOpenSSL's `from OpenSSL.crypto import ...` at import time
+# (AttributeError: module 'lib' has no attribute 'GEN_EMAIL') the moment
+# anything imports it -- which botocore's optional urllib3.contrib.pyopenssl
+# support does unconditionally. equiflow never imports cryptography or
+# pyOpenSSL directly; this constrains the transitive resolution to stay
+# inside the range the base image's own pyOpenSSL already declares as
+# compatible, without adding either package as a direct dependency.
+[tool.uv]
+constraint-dependencies = ["cryptography<45,>=41.0.5"]
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
