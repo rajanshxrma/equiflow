@@ -12,9 +12,10 @@ data cached under data/raw/seed/ (never fixture/synthetic data):
    reprocess).
 3. A partition-pruned DuckDB query (one month, all exchanges) timed
    against a naive full-scan pandas equivalent over the same lake.
-4. PySpark transform_partition's actual peak RSS, measured via
-   `/usr/bin/time -l` (macOS) around a real subprocess invocation -- never
-   fabricated.
+4. Peak RSS of the Python driver process while PySpark's
+   transform_partition runs (the Spark JVM is a separate process and isn't
+   counted), measured via `/usr/bin/time -l` (macOS) around a real
+   subprocess invocation -- never fabricated.
 
 Run with real live data already cached:
     EQUIFLOW_DATA_SOURCE=live uv run python scripts/make_report.py
@@ -199,9 +200,10 @@ def measure_query_benchmark(month_prefix: str) -> dict:
 
 
 def measure_spark_peak_rss(ds: str) -> dict:
-    """Actually measure transform_partition's peak RSS via a real
-    subprocess, using /usr/bin/time -l (macOS/BSD) or GNU time -v (Linux,
-    e.g. CI runners) -- never fabricated."""
+    """Actually measure the Python driver's peak RSS during
+    transform_partition via a real subprocess, using /usr/bin/time -l
+    (macOS/BSD) or GNU time -v (Linux, e.g. CI runners) -- never
+    fabricated. The Spark JVM is a child process and isn't counted."""
     project_root = Path(__file__).resolve().parents[1]
     cmd_py = (
         "import sys; sys.path.insert(0, 'src'); "
