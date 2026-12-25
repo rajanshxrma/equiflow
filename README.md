@@ -50,4 +50,6 @@ Start the [LocalExecutor stack](docker/docker-compose.yml) with `docker compose 
 
 The fixture mode uses the [frozen CSV sample](tests/fixtures/stooq_sample/). `EQUIFLOW_DATA_SOURCE=live` selects the [cached seed CSVs](data/raw/seed/) for daily runs and for `uv run python scripts/make_report.py`. In live mode, a missing cache file can trigger a fetch. The optional fetch script accepts `--start`, `--end` and `--tickers` and skips symbols that already have a cached file. [Fetch script](scripts/fetch_live_range.py) The build encountered a denied CSV export and a daily quota on Stooq's historical HTML endpoint. The [extractor](src/equiflow/extract.py) reads historical tables and requests identity encoding after encountering a malformed deflate response.
 
+If this was useful to you, a star on the repo helps other people find it.
+
 [MIT license](LICENSE)
